@@ -20,20 +20,61 @@ def curr_time():
     """Print current time"""
     print("Current Time: ", get_time(), flush=True)
     
-def nan_pca(X):
+def nan_pca(X, weights=None):
     """
     Perform pca on a data matrix with missing values
-    """
-    X = X - np.nanmean(X, axis=0, keepdims=True)
-    cov = np.nanmean(X[..., None] * X[:, None, :], axis=0)
-    eigs, vecs = np.linalg.eigh(cov)
-    eigs, vecs = eigs[::-1], vecs[::-1]
-    return vecs
 
+    Args:
+        X (array): A data matrix with shape (N, D)
+        weights (array): A weight matrix with shape N,
+    
+    Returns:
+        X_transformed (array): The data after projection onto the eigenvectors of the 
+            covariance matrix
+    """
+    if weights is None:
+        weights = np.ones(X.shape[1])
+    w_sum = np.nansum(weights)
+    w_mat = np.diag(weights)
+    X_mean = (1 / X.shape[0])* np.nansum(weights * X, axis=0, keepdims=True)
+    X = X - X_mean
+    cov = (1 / w_sum) * np.nansum(X[..., None] * w_mat.dot(X.T).T[:, None, :], axis=0)
+    eigs, vecs = np.linalg.eigh(cov)
+    vecs = vecs.T
+    eigs, vecs = eigs[::-1], vecs[::-1]
+
+    X_transformed = X.dot(vecs.T)
+    return X_transformed
+
+    # X = X - np.mean(X, axis=0, keepdims=True)
+    # cov = np.dot(X.T, X)
+    # #cov = np.cov(X.T)
+    # print(cov)
+    # eigs, vecs = np.linalg.eigh(cov)
+    # vecs = vecs.T
+    # eigs, vecs = eigs[::-1], vecs[::-1]
+    # return vecs
+
+    # X -= np.mean(X, axis = 0) 
+    # cov = np.cov(X, rowvar = False)
+    # eigs, vecs = np.linalg.eigh(cov)
+    # idx = np.argsort(eigs)[::-1]
+    # vecs = vecs[:,idx]
+    # eigs = eigs[idx]
+    # return vecs.T
+
+def matrix_lowrank(a, k=-1):
+    """Returns the low-rank approximation of a matrix"""
+    U, s, V = np.linalg.svd(a)
+    return U[:, :k] @ np.diag(s[:k]) @ V[:k, :]
 
 def discretize_signal(signal, max_states=50):
     """
     Given a continuous signal, discretize into a finite number of states
+
+    Args:
+        signal (array): A signal with shape (T, D)
+        max_states (int): The maximum number of states to use
     """
     n = len(signal)
     _, bins = np.histogram(signal, max_states)
@@ -61,6 +102,11 @@ def discretize_signal(signal, max_states=50):
 def zero_topk(a, k=1, magnitude=False):
     """
     Return a copy of a vector with all components except the top k set equal to zero
+
+    Args:
+        a (array): A vector with shape (D,)
+        k (int): The number of components to zero
+        magnitude (bool): If True, zero everything but the top k components
     """
     a2 = np.zeros_like(a)
     if magnitude:
@@ -139,6 +185,35 @@ def nan_fill(a):
             out[i] = out[i- 1]
     return out
 
+from statsmodels.tsa.stattools import adfuller
+from statsmodels.tsa.stattools import kpss
+
+def transform_stationary(ts, pthresh=0.05):
+    """ 
+    Transform a time series to be stationary using the Augmented Dickey-Fuller test and
+    the Kwiatkowski-Phillips-Schmidt-Shin test. Depending on which combination of tests
+    the time series passes, the time series is transformed using differencing or
+    detrending.
+
+    Args:
+        ts (np.ndarray): Time series to be transformed.
+        pthresh (float): Threshold for p-value of statistical tests.
+
+    Returns:
+        out (np.ndarray): Transformed time series.
+    """
+    ts = np.squeeze(ts).copy()
+    ad_fuller = adfuller(ts)
+    kpss_test = kpss(ts)
+
+    if kpss_test[1] < pthresh:
+        ts = np.diff(ts)
+
+    if ad_fuller[1] > pthresh:
+        ts = detrend_ts(ts)
+
+    return ts.squeeze()
+
 def unroll_phase(theta0, wrapval=2*np.pi):
     """
     Given a list of phases, unroll them in order to prevent wraparound discountinuities
@@ -173,12 +248,60 @@ def arg_find(search_vals, target_vals):
 def find_psd(y, window=True):
     """
     Find the power spectrum of a signal
+
+    Args:
+        y (array): A signal of shape (T,)
+
+    Returns:
+        fvals (array): The frequencies of the power spectrum with shape (T // 2,)
+        psd (array): The power spectrum of shape (T // 2,)
+
     """
     if window:
         y = y * blackmanharris(len(y))
     halflen = int(len(y)/2)
     fvals, psd = periodogram(y, fs=1)
     return fvals[:halflen], psd[:halflen]
+
+
+def group_consecutives(vals, step=1):
+    """
+    Return list of consecutive lists of numbers from vals (number list).
+    
+    References:
+        Modified from the following
+        https://stackoverflow.com/questions/7352684/
+        how-to-find-the-groups-of-consecutive-elements-from-an-array-in-numpy 
+    """
+    run = list()
+    result = [run]
+    expect = None
+    for v in vals:
+        if (v == expect) or (expect is None):
+            run.append(v)
+        else:
+            run = [v]
+            result.append(run)
+        expect = v + step
+    return result
+
+from scipy.ndimage import gaussian_filter1d
+def find_characteristic_timescale(y, k=1, window=False):
+    """
+    Find the k leading characteristic timescales in a time series
+    using the power spectrum..
+    """
+    y = gaussian_filter1d(y, 3)
+
+    fvals, psd = find_psd(y, window=window)
+    max_indices = np.argsort(psd)[::-1]
+    
+    # Merge adjacent peaks
+    grouped_maxima = group_consecutives(max_indices)
+    max_indices_grouped = np.array([np.mean(item) for item in grouped_maxima])
+    max_indices_grouped = max_indices_grouped[max_indices_grouped != 1]
+    
+    return np.squeeze(1/(np.median(np.diff(fvals))*max_indices_grouped[:k]))
 
 def lift_ts(a, target=2):
     """
@@ -189,6 +312,7 @@ def lift_ts(a, target=2):
         return a[:, None]
     else:
         return a
+
 
 from scipy.stats import iqr
 def standardize_ts(a, scale=1.0, median=False):
@@ -217,14 +341,67 @@ def standardize_ts(a, scale=1.0, median=False):
     ts_scaled = (a - center) / (scale * stds)
     return np.squeeze(ts_scaled)
 
+def minmax_ts(a, clipping=None):
+    """MinMax scale an array along dimension -2
+    For dimensions with zero variance, divide by one instead of zero
+    
+    Args:
+        a (ndarray): a matrix containing a time series or batch of time series
+            with shape (T, D) or (B, T, D)
+        clipping (float): A number between 0 and 1, the range of values 
+            to use for rescaling
+    
+    Returns:
+        ts_scaled (ndarray): A minmax scaled time series with the same shape as 
+            the input
+    """
+    a = lift_ts(a)
+    
+    if clipping:
+        minval = np.percentile(a, clipping * 100, axis=-2, keepdims=True)
+        maxval = np.percentile(a, (1 - clipping) * 100, axis=-2, keepdims=True)       
+    else:
+        minval = np.min(a, axis=-2, keepdims=True)
+        maxval = np.max(a, axis=-2, keepdims=True)
+    spans = (maxval - minval)   
+    spans[spans==0] = 1
+    ts_scaled = (a - minval) / spans
+    return np.squeeze(ts_scaled)
+
+
+def embed_ts(X, m, padding=None):
+    """
+    Create a time delay embedding of a time series or a set of time series
+
+    Args:
+        X (array-like): A matrix of shape (n_timepoints, n_dims) or 
+            of shape (n_timepoints)
+        m (int): The number of dimensions
+
+    Returns:
+        Xp (array-like): A time-delay embedding
+    """
+    if padding:
+        if len(X.shape) == 1:
+            X = np.pad(X, [m, 0], padding)
+        if len(X.shape) == 2:
+            X = np.pad(X, [[m, 0], [0, 0]], padding)
+        if len(X.shape) == 3:
+            X = np.pad(X, [[0, 0], [m, 0], [0, 0]], padding)
+    Xp = hankel_matrix(X, m)
+    Xp = np.moveaxis(Xp, (0, 1, 2), (1, 2, 0))
+    return Xp
+
+
+
 def hankel_matrix(data, q, p=None):
     """
     Find the Hankel matrix dimensionwise for multiple multidimensional 
     time series
     
     Args:
-        data (ndarray): An array of shape (N, T, 1) or (N, T, D) corresponding to a collection 
-            of N time series of length T and dimensionality D
+        data (ndarray): An array of shape (N, T, 1) or (N, T, D) corresponding to a 
+            collection of N time series of length T and dimensionality D
         q (int): The width of the matrix (the number of features)
         p (int): The height of the matrix (the number of samples)
         
@@ -305,8 +482,193 @@ def community_list_to_labels(community_list):
 #     return all_pairs
 
 
+from sklearn.base import BaseEstimator, TransformerMixin
+
+class RigidTransform(BaseEstimator, TransformerMixin):
+    """
+    Compute the rigid transformation (rotation, translation, scaling) aligning two
+    sets of points using the Kabsch-Umeyama algorithm. The first argument is transformed
+    to align with the second argument.
+
+    Attributes:
+        scale (float): scaling factor
+        rotation (array): rotation matrix
+        translation (array): translation vector
+    """
+
+    def __init__(self, scale=None, rotation=None, translation=None):
+        self.scale = scale
+        self.rotation = rotation
+        self.translation = translation
+
+    def fit(self, X, y=None):
+        """
+        Fit transformation matrices that align X to y.
+
+        Args:
+            X: (N, M) array of points to be transformed
+            y: (N, M) array of points to align with
+        """
+        b, a = X, y
+        assert a.shape == b.shape
+        n, m = a.shape
+
+        ca = np.mean(a, axis=0)
+        cb = np.mean(b, axis=0)
+
+        var_a = np.mean(np.linalg.norm(a - ca, axis=1) ** 2)
+
+        H = ((a - ca).T @ (b - cb)) / n
+        U, D, VT = np.linalg.svd(H)
+        d = np.sign(np.linalg.det(U) * np.linalg.det(VT))
+        S = np.diag([1] * (m - 1) + [d])
+
+        R = U @ S @ VT
+        c = var_a / np.trace(np.diag(D) @ S)
+        t = ca - c * R @ cb
+
+        transform_params = (R, c, t)
+
+        self.rotation = R
+        self.scale = c
+        self.translation = t
+
+    def fit_transform(self, X, y=None):
+        """
+        Fit transformation matrices that align X to y and apply them to X.
+
+        Args:
+            X: (N, M) array of points to be transformed
+            y: (N, M) array of points to align with
+        """
+        self.fit(X, y)
+        return self.transform(X)
+
+    def transform(self, X):
+        X_transformed = self.scale * self.rotation @ X.T + self.translation[:, np.newaxis]
+        return X_transformed.T
+
+    def inverse_transform(self, X):
+        X = X.T
+        X = (X - self.translation[:, np.newaxis]) / self.scale
+        X = self.rotation.T @ X
+        return X.T
+
+
+from sklearn.preprocessing import PowerTransformer
+
+def make_surrogate(X, ns=1, method="random_phase", gaussianize=True, random_state=None):
+    """
+    Create a surrogate time series from a given time series. If gaussianize is True,
+    then the surrogate will be gaussianized beforehand. The default configuration 
+    approximates the AAFT surrogate method.
+    
+    Args:
+        X (ndarray): A one-dimensional time series
+        method (str): "random_shuffle" or "random_phase"
+        gaussianize (bool): If True, the surrogate will be gaussianized
+        random_state (int): Random seed for reproducibility
+        
+    Returns:
+        Xs (ndarray): A single random surrogate time series
+    """
+    if gaussianize:
+        model = PowerTransformer(standardize=True)
+        X = np.squeeze(model.fit_transform(X[:, None]))
+
+    np.random.seed(random_state)
+    if method == "random_phase":
+        phases, radii = np.angle(np.fft.fft(X)), np.abs(np.fft.fft(X))
+        random_phases = 2 * np.pi * (2 * (np.random.random(size=(phases.shape[0], ns)) - 0.5))
+        Xs = np.real(
+            np.fft.ifft(
+            radii[:, None] * np.cos(random_phases) + 1j * radii[:, None] * np.sin(random_phases),
+            axis=0
+            )
+        )
+    else:
+        Xs = np.random.permutation(X)
+
+    if gaussianize:
+        Xs = np.array([
+            model.inverse_transform(item[:, None]) for item in Xs.T
+        ]).T
+
+    Xs = np.squeeze(Xs)
+    return Xs
+    
+
+def array_select(arr, inds):
+    """
+    Selects a subset of an array, given a set of indices or boolean slices
+    """
+    arr_out = np.copy(arr)
+    arr_out = arr_out[inds]
+    arr_out = arr_out[:, inds]
+    return arr_out
+
+def dict_to_vals(d):
+    """
+    Convert a dictionary to an array of values, in the order of the sorted keys.
+
+    Args:
+        d (dict): dictionary to convert
+
+    Returns:
+        d_arr (np.array): array of values
+        key_names (list): list of keys
+    """
+    d_arr = list()
+    key_names = sorted(d.keys())
+    for key in key_names:
+        d_arr.append(d[key])
+    d_arr = np.array(d_arr)
+    return d_arr, key_names
+
+def spherize_ts(X):
+    """Spherize a time series with PCA"""
+    X = X - np.mean(X, axis=0)
+    X = X.dot(PCA().fit(X).components_.T)
+    return X
+
+def whiten_zca(X):
+    """
+    Whiten a dataset with ZCA whitening (Mahalanobis whitening).
+    Args:
+        X: numpy array of shape (n_samples, n_features)
+    """
+    sigma = np.cov(X, rowvar=True)
+    U, S, V = np.linalg.svd(sigma)
+    zmat = np.dot(U, np.dot(np.diag(1.0/np.sqrt(S + 1e-6)), U.T))
+    X_out = np.dot(zmat, X)
+    return X_out
+    
 
 ## NetworkX utilities
+
+import networkx as nx
+def largest_connected_component(g):
+    """Return the scaled largest connected component of a graph."""
+    n = g.number_of_nodes()
+    giant = max(nx.connected_components(g), key=len)
+    lcc = len(giant) / n
+    return lcc
+
+def susceptibility_smallcomponents(g):
+    """Return the susceptibility of a graph based on the size of small components."""
+    n = g.number_of_nodes()
+    all_components = np.array([len(c) for c in sorted(nx.connected_components(g), key=len, reverse=True)])
+    return np.sum(all_components[1:]**2) / n
+
+def susceptibility_subleading(g):
+    """Return the susceptibility of a graph based on the size of largest subleading 
+    component."""
+    n = g.number_of_nodes()
+    all_components = [len(c) for c in sorted(nx.connected_components(g), key=len, reverse=True)]
+    if len(all_components) > 1:
+        return all_components[1] / n
+    else:
+        return 0
 
 def sort_graph(g):
     """
@@ -335,10 +697,8 @@ import itertools
 
 def graph_from_associations(mat, weighted=False):
     """
-    Given an association matrix, create a graph
-    All non-zero elements occurring within a 
-    row are assumed to be densely connected to
-    eachother, forming a clique
+    Given an association matrix, create a graph of all non-zero elements occurring 
+    within a row are assumed to be densely connected to eachother, forming a clique
     
     Example:
     [0, 1, 1],
@@ -422,9 +782,8 @@ def adjmat_from_associations(mat, weighted=False, use_sparse=False):
 
 def graph_threshold(g, threshold=1.0):
     """
-    Given a weighted graph, return an
-    unweighted graph defined by thresholding the
-    edges
+    Given a weighted graph, return an unweighted graph defined by 
+    thresholding the edges
     """
     h = nx.Graph()
     for u, v, d in g.edges(data=True):
@@ -450,6 +809,109 @@ def multigraph_to_weighted(g):
     out_g = nx.Graph(adj)
     return out_g
 
+
+
+def merge_labels(labels_list, labels, label_merge="majority"):
+    """
+    Given a jagged list of labels, merge them into a single list of labels.
+
+    Args:
+        labels_list (list): A list of lists of labels.
+        labels (list): A list of labels.
+        label_merge (str): How to merge labels. Options are "majority" and "average".
+
+    Returns:
+        labels_consolidated (list): A list of labels for the merged network
+    """
+
+    labels_consolidated = list()
+    for item in labels_list:
+        if np.isscalar(item):
+            labels_consolidated.append(labels[item])
+        else:
+            votes = list()
+            for item2 in item:
+                # votes.append(np.argmax(np.bincount(item2)))
+                votes.append(labels[item2])
+
+            if label_merge == "majority":
+                consensus = np.argmax(np.bincount(votes))
+                labels_consolidated.append(votes[consensus])
+            elif label_merge == "average":
+                labels_consolidated.append(np.mean(votes))
+            else:
+                consensus = np.argmax(np.bincount(votes))
+                labels_consolidated.append(votes[consensus])
+
+    return labels_consolidated
+
+def compress_adjacency(amat0, n_target, return_labels=False, label_merge="majority"):
+    """
+    Consolidate a network by merging correlated nodes.
+
+    Args:
+        amat0 (np.ndarray): Adjacency matrix of the network to be compressed.
+        n_target (int): Number of nodes desired for the output network
+        labels (np.ndarray | None): If labels are passed, the labels are matched to the 
+            compressed network by taking the most common label of the nodes that were 
+            merged.
+
+    Returns:
+        amat (np.ndarray): Compressed adjacency matrix
+        labels (np.ndarray): Labels of the compressed network
+    
+    """
+
+    amat = np.copy(amat0)
+    all_labels = np.arange(amat.shape[0])
+
+    # drop unconnected components
+    where_unconnected = np.isclose(np.sum(np.abs(amat), axis=0), 0)
+    amat = amat[np.logical_not(where_unconnected)]
+    amat = amat[:, np.logical_not(where_unconnected)]
+    amat = hollow_matrix(amat)
+    
+    all_labels = all_labels[np.logical_not(where_unconnected)].tolist()
+    
+
+    n_steps = max(amat.shape[0] - n_target, 0)
+    
+    for step_ind in range(n_steps):
+
+        if step_ind % (n_steps // 20) == 0:
+            print(100 * step_ind / n_steps, end=" ")
+        
+        amat_m = amat - np.mean(amat, axis=0, keepdims=True)
+        corr_top = np.dot(amat_m , amat_m .T)
+       
+        scales = np.linalg.norm(amat_m,  axis=0)**2
+        scales_matrix = scales[:, None] * scales[None, :]
+
+        pearson_matrix = corr_top / np.sqrt(scales_matrix)
+        pearson_matrix = hollow_matrix(pearson_matrix)
+
+        merge_inds = np.unravel_index(np.argmax(np.ravel(pearson_matrix)), pearson_matrix.shape)
+
+        amat[merge_inds[0]] += amat[merge_inds[1]]
+        amat[:, merge_inds[0]] += amat[:, merge_inds[1]]
+
+        all_labels[merge_inds[0]] = np.hstack([
+            np.squeeze(np.array(all_labels[merge_inds[0]])), 
+            np.squeeze(np.array(all_labels[merge_inds[1]]))
+        ]).tolist()
+
+        all_labels = np.delete(all_labels, merge_inds[1])
+        amat = np.delete(amat, merge_inds[1], axis=0)
+        amat = np.delete(amat, merge_inds[1], axis=1)
+
+    if return_labels:
+        return amat, all_labels
+    else:
+        return amat
+        
+
+
+
 import scipy
 def sparsity(a):
     """Compute the sparsity of a matrix"""
@@ -459,8 +921,39 @@ def sparsity(a):
         sparsity = 1.0 - (np.count_nonzero(a) / float(a.size))
     return sparsity
 
+def otsu_threshold(data0):
+    """
+    Calculate the Otsu threshold of a dataset
+    """
+    data = np.ravel(np.copy(data0))
+    n = len(data)
+    #nbins = np.sqrt(n)
+    nbins = int(round(1 + np.log2(n)))
 
-def sparsify(a0, sparsity, weighted=False):
+    data = np.sort(data)[::-1]
+    
+    hist, bins = np.histogram(data, nbins)
+    bins = bins[:-1] + (bins[1] - bins[0]) / 2 # center bins
+    hist = hist.astype(float)
+    hist /= np.sum(hist) # normalized
+
+    bin_index, cross_var_highest = nbins // 2, -1
+    for i in np.arange(1, nbins - 1):
+        pleft, pright = np.sum(hist[:i]), np.sum(hist[i:])
+
+        mean_left = np.sum(hist[:i] * bins[:i])  / pleft
+        mean_right = np.sum(hist[i:] * bins[i:]) / pright
+
+        cross_var = pleft * pright * (mean_left - mean_right) ** 2
+
+        if cross_var_highest < cross_var:
+            bin_index = i
+            cross_var_highest = cross_var
+            
+    return bins[bin_index]
+
+
+def sparsify(a0, sparsity=None, weighted=False):
     """
     Binarize a matrix by thresholding its values, resulting in a matrix with a given
     sparsity. 
@@ -470,12 +963,15 @@ def sparsify(a0, sparsity, weighted=False):
     
     Args:
         a0 (array-like): an array to binarize
-        sparsity (float): the target fraction of zeros in the output array
+        sparsity (float or None): the target fraction of zeros in the output array. If
+            no sparsity is given, a threshold is calculated based on the Otsu method.
         weighted (bool): Whether to keep sparse-elements or zet them equal to one
     
     Returns
         a (array-like): A binary matrix
     """
+    if sparsity is None:
+        sparsity = otsu_threshold(a0)
     a = a0.copy()
     denom = np.sum(np.ones_like(a))
     thresh = np.percentile(np.ravel(np.abs(a)), 100 * sparsity, interpolation="higher")
@@ -487,6 +983,32 @@ def sparsify(a0, sparsity, weighted=False):
     return a
 
 
+from sklearn.decomposition import PCA
+def outlier_detection_pca(X, cutoff=0.95):
+    """
+    Detect outliers in a dataset using PCA.
+
+    Args:
+        X (array): Dataset of shape (n_samples, n_features)
+        cutoff (float): cutoff between 0 and 1 for variance used for outlier detection
+
+    Returns:
+        scores (array): scores of shape (n_samples,)
+
+    """
+    pca = PCA()
+    wv = pca.fit_transform(X)
+    #print(wv.shape)
+    sel_inds = np.cumsum(pca.explained_variance_ratio_) < cutoff
+    #print(sel_inds.shape)
+    pc = pca.components_
+    pc_truncated = pc[sel_inds]
+    
+    X_recon = np.dot(wv[:, sel_inds], pc[sel_inds])
+
+    scores = np.linalg.norm(X - X_recon, axis=-1)
+    return scores
+
 ## Baselines
 
 import sklearn.metrics
@@ -495,6 +1017,13 @@ def evaluate_clustering(labels_true, labels_pred):
     """
     Given a set of known and predicted cluster labels, compute a set of cluster quality 
     metrics that is invariant to permutations
+
+    Args:
+        labels_true (array): true cluster labels
+        labels_pred (array): predicted cluster labels
+
+    Returns:
+        dict: A dictionary of cluster quality metrics
     """
     metric_names = ["rand_score",
                     "adjusted_rand_score",
