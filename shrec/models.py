@@ -171,8 +171,6 @@ def _leiden(g, method="graspologic", objective="modularity", resolution=1.0, ran
 #
 ############################################################################
 
-
-
 from scipy.spatial.distance import cdist
 from scipy.spatial import KDTree
 import scipy.sparse
@@ -381,10 +379,6 @@ def distance_to_connectivity(dmat, dscale=None, sparsity=None):
         return connectivity
 
     return connectivity
-
-
-
-
 
 ############################################################################
 #
@@ -738,7 +732,7 @@ class ClassicalRecurrenceClustering(RecurrenceModel):
 
         dist_mat_bin = data_to_connectivity(X, 
                                 time_exclude=0,
-                                use_sparse=False,
+                                # use_sparse=False,
                                 ord=500.,
                                 scale=self.scale
                                 )
@@ -810,11 +804,10 @@ class RecurrenceClustering(RecurrenceModel):
             
         X = self._preprocess(X)
         X = self._make_embedding(X)
-        nbatch, ntime, ndim = X.shape
         
         dist_mat_bin = data_to_connectivity(X, 
                             time_exclude=self.time_exclude,
-                            use_sparse=self.use_sparse,
+                            # use_sparse=self.use_sparse,
                             ord=self.aggregation_order,
                             scale=self.scale
                             )
